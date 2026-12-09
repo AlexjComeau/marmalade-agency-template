@@ -1,0 +1,72 @@
+# Step 3, any time: add clients. From the Actions tab ("3. Add clients" > "Run workflow"). It drafts each client's competitors and about 25 questions from its home page
+# (under a cent a client through Treg) and writes HQ. They are scanned on Monday, or when you run 2. Weekly run.
+name: "3. Add clients"
+
+on:
+  workflow_dispatch:
+    inputs:
+      clients:
+        description: "The new clients' sites, separated by commas (a.com,b.com). Running this is your yes to drafting them, under a cent each."
+        required: true
+
+permissions:
+  contents: write               # to commit the workspace, the clients and HQ
+
+jobs:
+  setup:
+    if: github.repository != 'AlexjComeau/marmalade-agency-template'     # the template itself is never set up
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop if this repo is public       # it holds your clients' answers and your retainers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != "true" ]; then
+            echo "::error::This repo is public. It will hold your clients' answers and your retainers, so make it private (Settings > General > Danger Zone > Change visibility), then run this again."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Stop if it is not set up yet
+        run: |
+          if [ ! -f agency.toml ]; then
+            echo "::error::Not set up yet. Run 1. Set up your agency first."
+            exit 1
+          fi
+      - name: Stop if there is no key
+        env:
+          TREG_TOKEN: ${{ secrets.TREG_TOKEN }}
+        run: |
+          if [ -z "$TREG_TOKEN" ]; then
+            echo "::error::Add your Treg key as the secret TREG_TOKEN first (Settings > Secrets and variables > Actions). GitHub's machines have no coding agent, so the key is how Marmalade asks."
+            exit 1
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Marmalade
+        run: pip install "marmalade-ai>=0.12.0"
+      - name: Draft the new clients, write HQ
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          TREG_TOKEN: ${{ secrets.TREG_TOKEN }}
+          TREG_ORG: ${{ secrets.TREG_ORG }}
+        run: |
+          marmalade agency setup --clients "$CLIENTS" --yes --no-input --no-open | tee setup.log
+          marmalade agency hq >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit the workspace
+        if: always()              # paid answers are saved even when a step above fails
+        run: |
+          git config user.name "marmalade"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f agency.toml AGENTS.md .gitignore hq.html hq.json 2>/dev/null || true
+          git add -f clients 2>/dev/null || true
+          git commit -m "Add clients" || echo "nothing to commit"
+          git push
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: marmalade-hq
+          path: |
+            hq.html
+            clients/*/marmalade-report.html
+          if-no-files-found: ignore

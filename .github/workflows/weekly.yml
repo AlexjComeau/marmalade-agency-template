@@ -1,0 +1,72 @@
+# Step 2: the weekly run. Every Monday on GitHub's machines, and any time from the Actions tab ("2. Weekly run" >
+# "Run workflow"): every active client's scan inside the caps in agency.toml, each client's report, HQ, a summary to
+# Slack, Discord or Teams if you add a webhook, and the history kept in this repo. HQ is never published.
+name: "2. Weekly run"
+on:
+  schedule:
+    - cron: "17 7 * * 1"        # Mondays at 07:17, UTC
+  workflow_dispatch:            # the "Run workflow" button
+
+permissions:
+  contents: write               # to commit marmalade.db and the report back to the repo
+
+concurrency:
+  group: marmalade
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.repository != 'AlexjComeau/marmalade-agency-template'     # the template itself is never run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop if this repo is public       # the steps below commit your answers and report to it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != "true" ]; then
+            echo "This repo is public, and this workflow commits your answers and report to it. Use a private repo." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Stop if it is not set up yet
+        run: |
+          if [ ! -f agency.toml ]; then
+            echo "::error::Not set up yet. Run 1. Set up your agency from the Actions tab first."
+            exit 1
+          fi
+      - name: Install Marmalade
+        run: pip install "marmalade-ai>=0.12.0"
+      - name: Scan, analyse, report, Slack
+        env:
+          TREG_TOKEN: ${{ secrets.TREG_TOKEN }}
+          TREG_ORG: ${{ secrets.TREG_ORG }}                         # only for a personal sign-in token
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}     # only for engines named api:MODEL, asked through your own router
+          MARMALADE_SLACK_WEBHOOK: ${{ secrets.MARMALADE_SLACK_WEBHOOK || secrets.SLACK_WEBHOOK }}   # optional: no secret, no Slack
+          MARMALADE_DISCORD_WEBHOOK: ${{ secrets.MARMALADE_DISCORD_WEBHOOK }}                      # optional, the same for Discord
+          MARMALADE_TEAMS_WEBHOOK: ${{ secrets.MARMALADE_TEAMS_WEBHOOK }}                          # and for Teams
+        run: |
+          marmalade agency doctor || true
+          marmalade agency run --yes --notify   # keeps monthly_cap and per_client_cap from agency.toml
+          marmalade agency hq > hq-summary.txt
+          cat hq-summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the history
+        if: always()              # paid answers are saved even when a step above fails
+        run: |
+          git config user.name "marmalade"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f hq.html hq.json 2>/dev/null || true
+          git add -f clients/*/marmalade.db clients/*/marmalade-report.html 2>/dev/null || true
+          git add -f pitches/*/marmalade.db pitches/*/snapshot.html pitches/*/snapshot.json 2>/dev/null || true
+          git commit -m "marmalade scan $(date -u +%F)" || echo "nothing new to commit"
+          git push
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: marmalade-hq
+          path: |
+            hq.html
+            clients/*/marmalade-report.html
+          if-no-files-found: ignore
